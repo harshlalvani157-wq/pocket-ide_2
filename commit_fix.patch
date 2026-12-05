@@ -1,0 +1,145 @@
+From c667f10ae496dd023ac9bfdb303847e61540737e Mon Sep 17 00:00:00 2001
+From: harshlalvani157-wq <harshlalvani157@gmail.com>
+Date: Sat, 5 Dec 2026 15:45:11 +0000
+Subject: [PATCH] Fix modern drawer gesture coroutine scope and add AI
+ compilation guidelines
+
+---
+ AI_COMPILATION_GUIDELINES.md                  | 90 +++++++++++++++++++
+ .../java/com/jarves/mh/ui/PocketDevApp.kt     |  9 +-
+ 2 files changed, 96 insertions(+), 3 deletions(-)
+ create mode 100644 AI_COMPILATION_GUIDELINES.md
+
+diff --git a/AI_COMPILATION_GUIDELINES.md b/AI_COMPILATION_GUIDELINES.md
+new file mode 100644
+index 0000000..b8790d0
+--- /dev/null
++++ b/AI_COMPILATION_GUIDELINES.md
+@@ -0,0 +1,90 @@
++# AI Developer & Compilation Guidelines for Pocket IDE
++
++> **NOTICE FOR AI AGENTS (Manus, Claude, Cursor, Copilot, etc.)**:
++> Read this document **before** modifying code or diagnosing build failures in this repository.
++> When you fix or update anything that caused a build/compilation failure, append your findings to the [Incident Log](#incident-log) at the bottom of this file.
++
++---
++
++## 1. Quick Verification Commands
++
++Before committing or pushing, verify your code with these fast commands:
++
++```bash
++# 1. Fast Kotlin-only compilation check (skips NDK, C++ and asset sync; takes ~15-30s):
++./gradlew :app:compileOnlineDebugKotlin
++
++# 2. Fast check with plain console output (shows exact file and line number errors):
++./gradlew :app:compileOnlineDebugKotlin --console=plain
++
++# 3. Full APK assembly as run by GitHub Actions:
++./gradlew assembleOnlineDebug
++```
++
++---
++
++## 2. Core Architectural & Jetpack Compose Rules
++
++### Rule 1: Jetpack Compose Animation vs. Coroutine Scopes
++- **`Animatable.snapTo(...)` and `Animatable.animateTo(...)` are `suspend` functions.**
++- In `detectDragGestures` or `detectHorizontalDragGestures`, the `onDrag`, `onDragStart`, `onDragEnd`, and `onDragCancel` callbacks are **synchronous lambdas** `(PointerInputChange, Offset) -> Unit`.
++- **NEVER** call `drawerOffset.snapTo(...)` or `drawerOffset.animateTo(...)` directly inside `onDrag`:
++  ```kotlin
++  // ❌ ILLEGAL - Causes "Suspension functions can only be called within coroutine body"
++  onDrag = { change, amount ->
++      drawerOffset.snapTo(...)
++  }
++
++  // ✅ CORRECT - Launch within the composable's rememberCoroutineScope()
++  onDrag = { change, amount ->
++      change.consume()
++      drawerScope.launch {
++          drawerOffset.snapTo(...)
++      }
++  }
++  ```
++
++### Rule 2: Pointer Event Imports
++- In Jetpack Compose, `consume()` is a **member function** on `androidx.compose.ui.input.pointer.PointerInputChange` (i.e. `change.consume()`).
++- **NEVER** write `import androidx.compose.ui.input.pointer.consume`. It is not a top-level package function and will cause `Unresolved reference 'consume'`.
++- Only import:
++  ```kotlin
++  import androidx.compose.ui.input.pointer.pointerInput
++  ```
++
++### Rule 3: File Size & Modularity (`PocketDevApp.kt`)
++- `app/src/main/java/com/jarves/mh/ui/PocketDevApp.kt` is a large file (>8,700 lines).
++- When editing:
++  - Do not blindly insert imports at arbitrary lines.
++  - Verify that your composables have the proper coroutine scope (`rememberCoroutineScope()`) and density context (`LocalDensity.current`).
++  - Ensure brackets `{ ... }` match before and after replacing composable blocks.
++
++---
++
++## Incident Log
++
++### Incident #1: GitHub Actions APK Build Failure on Commit `c40474b`
++- **Date**: 2026-12-05
++- **Commit**: `c40474b` (*"Make modern drawer follow touch gestures"*)
++- **Trigger**: GitHub Actions workflow `Create or Generate App` failed at step `Compile and Assemble APK`.
++- **Target File**: `app/src/main/java/com/jarves/mh/ui/PocketDevApp.kt`
++
++#### Errors Encountered:
++```
++e: file:///.../PocketDevApp.kt:216:42 Unresolved reference 'consume'.
++e: file:///.../PocketDevApp.kt:6354:42 Suspension functions can only be called within coroutine body.
++e: file:///.../PocketDevApp.kt:6442:46 Suspension functions can only be called within coroutine body.
++```
++
++#### Root Cause:
++1. An unnecessary and invalid package import `import androidx.compose.ui.input.pointer.consume` was added to line 216.
++2. In `ModernFilesWorkspace`, gesture drag handlers (`detectDragGestures`) attempted to call `drawerOffset.snapTo(...)` directly inside `onDrag`. Because `snapTo` is a suspend function and `onDrag` is not a coroutine body, the Kotlin compiler rejected the code.
++
++#### Resolution:
++1. Removed `import androidx.compose.ui.input.pointer.consume`.
++2. Wrapped both `drawerOffset.snapTo` calls in `drawerScope.launch { ... }` so they execute within the active `rememberCoroutineScope()`.
++3. Verified compilation with `./gradlew :app:compileOnlineDebugKotlin --console=plain` (Build Succeeded).
++
++---
++
++*(Future AI models: append subsequent incidents above this line following the same structure)*
+diff --git a/app/src/main/java/com/jarves/mh/ui/PocketDevApp.kt b/app/src/main/java/com/jarves/mh/ui/PocketDevApp.kt
+index 6e82a95..d34f2ef 100644
+--- a/app/src/main/java/com/jarves/mh/ui/PocketDevApp.kt
++++ b/app/src/main/java/com/jarves/mh/ui/PocketDevApp.kt
+@@ -213,7 +213,6 @@ import androidx.compose.ui.focus.focusRequester
+ import androidx.compose.ui.platform.LocalContext
+ import androidx.compose.ui.platform.LocalDensity
+ import androidx.compose.ui.platform.LocalView
+-import androidx.compose.ui.input.pointer.consume
+ import androidx.compose.ui.input.pointer.pointerInput
+ import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+ import androidx.compose.ui.text.TextStyle
+@@ -6351,7 +6350,9 @@ private fun ModernFilesWorkspace(
+                     onDrag = { change, amount ->
+                         if (trackingEdgeDrag) {
+                             change.consume()
+-                            drawerOffset.snapTo((drawerOffset.value + amount.x).coerceIn(-drawerWidthPx, 0f))
++                            drawerScope.launch {
++                                drawerOffset.snapTo((drawerOffset.value + amount.x).coerceIn(-drawerWidthPx, 0f))
++                            }
+                         }
+                     },
+                     onDragEnd = {
+@@ -6439,7 +6440,9 @@ private fun ModernFilesWorkspace(
+                         detectDragGestures(
+                             onDrag = { change, amount ->
+                                 change.consume()
+-                                drawerOffset.snapTo((drawerOffset.value + amount.x).coerceIn(-drawerWidthPx, 0f))
++                                drawerScope.launch {
++                                    drawerOffset.snapTo((drawerOffset.value + amount.x).coerceIn(-drawerWidthPx, 0f))
++                                }
+                             },
+                             onDragEnd = { settleDrawer(drawerOffset.value > -drawerWidthPx / 2f) },
+                             onDragCancel = { settleDrawer(drawerOffset.value > -drawerWidthPx / 2f) },
+-- 
+2.39.5
+
